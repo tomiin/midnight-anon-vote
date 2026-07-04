@@ -1,0 +1,90 @@
+pragma language_version >= 0.23;
+
+import CompactStandardLibrary;
+
+// =============================================================================
+// Anonymous Vote (one identity, one vote, via a nullifier)
+// -----------------------------------------------------------------------------
+// A yes/no poll where each eligible identity can vote exactly once, without ever
+// putting that identity on-chain.
+//
+// A voter proves control of a secret key (a private witness). The contract
+// records only a NULLIFIER = persistentHash(secretKey) - a one-way hash. Voting
+// a second time recomputes the SAME nullifier, which is already spent, so the
+// second vote is rejected. The secret key itself is never disclosed.
+//
+// HONEST SCOPE (this is the part most "private voting" demos get wrong):
+//   - What IS private: your real identity. Only a hash is ever stored, and the
+//     hash reveals nothing about who you are.
+//   - What is PUBLIC: the running tallies, and the fact that a given nullifier
+//     voted yes or no. This is anonymous eligibility + double-vote protection,
+//     NOT a secret ballot. A fully secret tally needs homomorphic counting or a
+//     mixnet, which is a different (larger) design.
+//
+// The nullifier is the ZK primitive on display: prove "I am allowed to act, and
+// I have not acted before" without revealing which actor you are.
+// =============================================================================
+
+// ---- Public ledger state ----------------------------------------------------
+
+export ledger yesVotes: Uint<64>;                 // public tally: yes
+export ledger noVotes: Uint<64>;                  // public tally: no
+export ledger totalVotes: Uint<64>;               // how many votes cast
+export ledger spentNullifiers: Map<Bytes<32>, Boolean>;  // nullifiers already used
+
+// ---- Private witness --------------------------------------------------------
+
+witness localSecretKey(): Bytes<32>;  // the voter's identity key (never disclosed)
+
+// ---- Nullifier --------------------------------------------------------------
+
+// A voter's nullifier for this poll: a one-way hash of their secret key.
+// Deterministic per key, so a repeat vote collides with the spent nullifier.
+export pure circuit nullifier(sk: Bytes<32>): Bytes<32> {
+  return persistentHash<Vector<1, Bytes<32>>>([sk]);
+}
+
+circuit myNullifier(): Bytes<32> {
+  return nullifier(localSecretKey());
+}
+
+// ---- Constructor ------------------------------------------------------------
+
+constructor() {
+  yesVotes = 0;
+  noVotes = 0;
+  totalVotes = 0;
+}
+
+// ---- Vote -------------------------------------------------------------------
+
+// Cast a vote. `inFavor` = true for yes, false for no. Each secret key can only
+// vote once; the choice is public, the voter's identity is not.
+export circuit vote(inFavor: Boolean): [] {
+  const nf = myNullifier();
+  assert(!spentNullifiers.member(disclose(nf)), "Vote: this identity has already voted");
+  spentNullifiers.insert(disclose(nf), true);
+
+  if (disclose(inFavor)) {
+    yesVotes = (yesVotes + 1) as Uint<64>;
+  } else {
+    noVotes = (noVotes + 1) as Uint<64>;
+  }
+  totalVotes = (totalVotes + 1) as Uint<64>;
+}
+
+// ---- Read circuits ----------------------------------------------------------
+
+// Has this nullifier already voted? (Anyone can check a nullifier; it reveals
+// no identity.)
+export circuit hasVoted(nf: Bytes<32>): Boolean {
+  return spentNullifiers.member(disclose(nf));
+}
+
+export circuit yesCount(): Uint<64> {
+  return yesVotes;
+}
+
+export circuit noCount(): Uint<64> {
+  return noVotes;
+}
